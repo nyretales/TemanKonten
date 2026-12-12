@@ -15,7 +15,7 @@ export default async function handler(req, res) {
 
   try {
     const { model, payload } = req.body || {};
-    const allowedModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-image'];
+    const allowedModels = ['gemini-3.8-flash', 'gemini-3.1-flash-image'];
     if (!allowedModels.includes(model)) {
       return res.status(400).json({ error: { message: 'Model tidak diizinkan.' } });
     }

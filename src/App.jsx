@@ -30,7 +30,7 @@ import {
 
 /**
  * KONFIGURASI GEMINI API (Google AI Studio)
- * - Model Teks & Ide Konten: gemini-3-flash-preview
+ * - Model Teks & Ide Konten: gemini-3.8-flash
  * - Model Visual Pendukung: gemini-3.1-flash-image
  *
  * CATATAN KEAMANAN DEPLOYMENT (VERCEL):
@@ -44,6 +44,15 @@ import {
 const DEFAULT_API_KEY = "";
 
 // Helper Exponential Backoff untuk ketahanan panggilan API
+class ApiError extends Error {
+  constructor(message, status, { retryable = false, quotaExhausted = false } = {}) {
+    super(message);
+    this.status = status;
+    this.retryable = retryable;
+    this.quotaExhausted = quotaExhausted;
+  }
+}
+
 async function fetchWithRetry(url, options, maxRetries = 3) {
   let delay = 1000;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -52,28 +61,51 @@ async function fetchWithRetry(url, options, maxRetries = 3) {
       if (response.ok) {
         return await response.json();
       }
-      if (response.status === 429 || response.status >= 500) {
-        if (attempt === maxRetries) {
-          const errText = await response.text();
-          throw new Error(`API Error (${response.status}): ${errText}`);
-        }
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        delay *= 2;
-        continue;
-      }
       if (response.status === 404 && url === '/api/gemini') {
-        throw new Error(
-          "API Key belum diatur. Silakan klik tombol 'API Key' di menu untuk memasukkan kunci Google AI Studio Anda."
+        throw new ApiError(
+          "API Key belum diatur. Silakan klik tombol 'API Key' di menu untuk memasukkan kunci Google AI Studio Anda.",
+          404
         );
       }
-      const errJson = await response.json().catch(() => ({}));
-      throw new Error(errJson?.error?.message || `Permintaan gagal dengan status ${response.status}`);
+      const errText = await response.text();
+      let errMsg = errText;
+      try {
+        errMsg = JSON.parse(errText)?.error?.message || errText;
+      } catch (e) {
+        /* bukan JSON */
+      }
+      // Kuota nol / habis harian tidak akan pulih dengan mengulang, jadi jangan diulang.
+      const quotaExhausted = response.status === 429 && /limit:\s*0|PerDay/i.test(errText);
+      const retryable = (response.status === 429 || response.status >= 500) && !quotaExhausted;
+      throw new ApiError(errMsg || `Permintaan gagal dengan status ${response.status}`, response.status, {
+        retryable,
+        quotaExhausted
+      });
     } catch (error) {
-      if (attempt === maxRetries) throw error;
+      // Galat jaringan (bukan ApiError) boleh diulang; galat API hanya jika retryable.
+      const canRetry = error instanceof ApiError ? error.retryable : true;
+      if (!canRetry || attempt === maxRetries) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
       delay *= 2;
     }
   }
+}
+
+// Ubah galat API mentah menjadi pesan singkat yang bisa ditindaklanjuti.
+function friendlyError(error, kind = 'text') {
+  const status = error?.status;
+  if (error?.quotaExhausted) {
+    return kind === 'image'
+      ? 'Kuota gambar AI untuk API Key ini habis atau belum aktif. Buat gambar di aplikasi Gemini, lalu unggah ke Pustaka Media.'
+      : 'Kuota AI untuk API Key ini habis. Coba lagi nanti atau pakai API Key lain.';
+  }
+  if (status === 429) return 'Terlalu banyak permintaan. Tunggu satu menit lalu coba lagi.';
+  if (status === 401 || status === 403 || (status === 400 && /api key/i.test(error?.message || ''))) {
+    return 'API Key ditolak Google. Periksa kembali kuncinya di tombol API Key.';
+  }
+  if (status >= 500) return 'Server Google sedang bermasalah. Coba lagi sebentar lagi.';
+  const msg = (error?.message || 'Terjadi kesalahan.').toString();
+  return msg.length > 160 ? `${msg.slice(0, 160)}…` : msg;
 }
 
 // Data awal contoh UMKM (Kopi Sudut)
@@ -400,7 +432,7 @@ export default function App() {
 
     setIsTestingApiKey(true);
     try {
-      const testUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${trimmed}`;
+      const testUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${trimmed}`;
       const res = await fetch(testUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -542,7 +574,7 @@ Berikan output dalam format JSON yang valid dengan properti:
         }
       };
 
-      const result = await callGeminiApi('gemini-3-flash-preview', payload);
+      const result = await callGeminiApi('gemini-3.8-flash', payload);
       const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!rawText) throw new Error('Respons AI kosong. Silakan periksa pengaturan API Key Anda.');
 
@@ -566,7 +598,7 @@ Berikan output dalam format JSON yang valid dengan properti:
       showToast('Caption dan materi konten berhasil disiapkan oleh AI!');
     } catch (error) {
       console.error(error);
-      showToast(`Gagal membuat konten: ${error.message}`, 'error');
+      showToast(`Gagal membuat konten: ${friendlyError(error)}`, 'error');
     } finally {
       setIsGeneratingText(false);
     }
@@ -626,7 +658,7 @@ Berikan output dalam format JSON yang valid dengan properti:
       showToast('Visual pendukung AI selesai dibuat & disimpan ke Pustaka!');
     } catch (error) {
       console.error(error);
-      showToast(`Gagal membuat gambar AI: ${error.message}`, 'error');
+      showToast(`Gagal membuat gambar AI: ${friendlyError(error, 'image')}`, 'error');
     } finally {
       setIsGeneratingImage(false);
     }
@@ -682,7 +714,7 @@ Untuk setiap ide, berikan:
         }
       };
 
-      const result = await callGeminiApi('gemini-3-flash-preview', payload);
+      const result = await callGeminiApi('gemini-3.8-flash', payload);
       const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!rawText) throw new Error('Respons ide konten kosong.');
 
@@ -691,7 +723,7 @@ Untuk setiap ide, berikan:
       showToast(`${ideas.length} ide konten berhasil disusun untuk ${business.name}!`);
     } catch (error) {
       console.error(error);
-      showToast(`Gagal menyusun ide konten: ${error.message}`, 'error');
+      showToast(`Gagal menyusun ide konten: ${friendlyError(error)}`, 'error');
     } finally {
       setIsGeneratingPlan(false);
     }
@@ -891,7 +923,7 @@ Berikan hasil revisi dalam JSON dengan properti: hook, caption, cta, hashtags.`;
         }
       };
 
-      const result = await callGeminiApi('gemini-3-flash-preview', payload);
+      const result = await callGeminiApi('gemini-3.8-flash', payload);
       const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
       const revised = JSON.parse(rawText);
 
@@ -911,7 +943,7 @@ Berikan hasil revisi dalam JSON dengan properti: hook, caption, cta, hashtags.`;
       );
       showToast('Caption berhasil direvisi oleh AI!');
     } catch (error) {
-      showToast(`Gagal merevisi: ${error.message}`, 'error');
+      showToast(`Gagal merevisi: ${friendlyError(error)}`, 'error');
     } finally {
       setRevisingPostId(null);
     }

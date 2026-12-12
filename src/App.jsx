@@ -96,7 +96,7 @@ function friendlyError(error, kind = 'text') {
   const status = error?.status;
   if (error?.quotaExhausted) {
     return kind === 'image'
-      ? 'Kuota gambar AI untuk API Key ini habis atau belum aktif. Buat gambar di aplikasi Gemini, lalu unggah ke Pustaka Media.'
+      ? 'Kuota gambar AI untuk API Key ini habis atau belum aktif. Pakai tombol Buat Prompt Gambar, tempel di aplikasi Gemini, lalu unggah hasilnya.'
       : 'Kuota AI untuk API Key ini habis. Coba lagi nanti atau pakai API Key lain.';
   }
   if (status === 429) return 'Terlalu banyak permintaan. Tunggu satu menit lalu coba lagi.';
@@ -497,6 +497,9 @@ export default function App() {
     isAiImage: false
   });
   const [aiImagePrompt, setAiImagePrompt] = useState('');
+  const [imagePromptText, setImagePromptText] = useState('');
+  const [imagePromptLang, setImagePromptLang] = useState('en');
+  const [isBuildingImagePrompt, setIsBuildingImagePrompt] = useState(false);
 
   const [planDuration, setPlanDuration] = useState('7_hari');
   const [planCampaignTopic, setPlanCampaignTopic] = useState('');
@@ -661,6 +664,84 @@ Berikan output dalam format JSON yang valid dengan properti:
       showToast(`Gagal membuat gambar AI: ${friendlyError(error, 'image')}`, 'error');
     } finally {
       setIsGeneratingImage(false);
+    }
+  };
+
+  // Membuat prompt gambar profesional (teks) untuk ditempel ke aplikasi Gemini.
+  // Hanya memakai model teks, jadi tetap jalan walau kuota gambar API habis.
+  const handleBuildImagePrompt = async () => {
+    setIsBuildingImagePrompt(true);
+    try {
+      const chosenProduct = business.products.find((p) => p.id === selectedProductId);
+      const isVertical = selectedPlatform === 'Instagram Story' || selectedPlatform === 'WhatsApp Status';
+      const ratio = isVertical ? '9:16 (vertikal, untuk Story/Status)' : '1:1 (persegi, untuk feed)';
+      const langName = imagePromptLang === 'en' ? 'bahasa Inggris' : 'bahasa Indonesia';
+      const subject =
+        aiImagePrompt.trim() ||
+        (chosenProduct ? `${chosenProduct.name} (${chosenProduct.note})` : `suasana dan produk khas ${business.category}`);
+      const contentContext = [draftResult.title && `Judul konten: ${draftResult.title}`, draftResult.hook && `Hook: ${draftResult.hook}`]
+        .filter(Boolean)
+        .join('\n');
+
+      const systemInstruction =
+        'Kamu adalah art director dan fotografer produk untuk UMKM Indonesia. Kamu menulis prompt pembuatan gambar yang detail, spesifik, dan siap pakai untuk aplikasi Gemini (model gambar).';
+
+      const userQuery = `Tulis SATU prompt pembuatan gambar profesional dalam ${langName}.
+
+Data usaha:
+- Nama usaha: ${business.name}
+- Kategori: ${business.category}
+- Gaya komunikasi: ${selectedTone}
+- Target pelanggan: ${business.targetAudience}
+- Warna merek: ${business.brandColor}
+
+Subjek utama gambar: ${subject}
+Platform: ${selectedPlatform}, rasio ${ratio}
+${contentContext}
+${extraContext ? `Catatan pemilik usaha: ${extraContext}` : ''}
+
+Isi prompt harus mencakup, dalam satu rangkaian paragraf yang mengalir:
+1. Subjek dan detail visualnya (bahan, tekstur, uap, tetesan, penataan).
+2. Latar dan properti pendukung yang sesuai dengan usaha lokal Indonesia.
+3. Komposisi, sudut kamera, dan kedalaman bidang (depth of field).
+4. Pencahayaan dan suasana yang sesuai gaya komunikasi.
+5. Palet warna yang selaras dengan warna merek.
+6. Gaya: foto komersial realistis berkualitas tinggi.
+7. Sisakan ruang kosong yang rapi di gambar untuk menempel teks harga nanti.
+8. Penutup larangan: tanpa teks, huruf, logo, atau watermark di dalam gambar, tanpa tangan atau jari yang janggal.
+
+Aturan: jangan mengarang produk, harga, atau fakta di luar data. Balas HANYA dengan teks prompt, tanpa pembuka, tanpa penjelasan, tanpa tanda kutip.`;
+
+      const payload = {
+        contents: [{ role: 'user', parts: [{ text: userQuery }] }],
+        systemInstruction: { parts: [{ text: systemInstruction }] }
+      };
+
+      const result = await callGeminiApi('gemini-3.8-flash', payload);
+      const parts = result?.candidates?.[0]?.content?.parts || [];
+      const text = parts
+        .filter((part) => part.text && !part.thought)
+        .map((part) => part.text)
+        .join('\n')
+        .trim();
+      if (!text) throw new Error('Respons AI kosong. Silakan periksa pengaturan API Key Anda.');
+
+      setImagePromptText(text);
+      showToast('Prompt gambar siap! Salin lalu tempel di aplikasi Gemini.');
+    } catch (error) {
+      console.error(error);
+      showToast(`Gagal membuat prompt gambar: ${friendlyError(error)}`, 'error');
+    } finally {
+      setIsBuildingImagePrompt(false);
+    }
+  };
+
+  const handleCopyImagePrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(imagePromptText);
+      showToast('Prompt gambar disalin! Tempel di aplikasi Gemini.');
+    } catch (e) {
+      showToast('Gagal menyalin otomatis. Tekan lama pada teks prompt lalu pilih Salin.', 'error');
     }
   };
 
@@ -1678,6 +1759,78 @@ Berikan hasil revisi dalam JSON dengan properti: hook, caption, cta, hashtags.`;
                             </>
                           )}
                         </button>
+
+                        <div className="pt-3 mt-1 border-t border-stone-200 space-y-2.5">
+                          <p className="text-xs font-bold text-stone-700 flex items-center gap-1.5">
+                            <Wand2 className="w-3.5 h-3.5 text-amber-600" />
+                            Buat gambar di aplikasi Gemini
+                          </p>
+                          <p className="text-[11px] text-stone-500 leading-relaxed">
+                            AI menyusun prompt gambar profesional dari data usaha dan konten Anda. Salin, tempel di Gemini, lalu
+                            unggah hasilnya lewat tombol Unggah Foto HP.
+                          </p>
+
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-stone-500">Bahasa prompt:</span>
+                            {[
+                              { id: 'en', label: 'Inggris' },
+                              { id: 'id', label: 'Indonesia' }
+                            ].map((opt) => (
+                              <button
+                                key={opt.id}
+                                onClick={() => setImagePromptLang(opt.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                                  imagePromptLang === opt.id ? 'bg-amber-900 text-white' : 'bg-stone-100 text-stone-600'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <button
+                            onClick={handleBuildImagePrompt}
+                            disabled={isBuildingImagePrompt}
+                            className="w-full py-2.5 px-3 rounded-xl bg-amber-900 hover:bg-amber-800 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                          >
+                            {isBuildingImagePrompt ? (
+                              <>
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Menyusun Prompt...
+                              </>
+                            ) : (
+                              <>
+                                <Wand2 className="w-3.5 h-3.5" /> {imagePromptText ? 'Buat Ulang Prompt Gambar' : 'Buat Prompt Gambar'}
+                              </>
+                            )}
+                          </button>
+
+                          {imagePromptText && (
+                            <div className="space-y-2">
+                              <textarea
+                                value={imagePromptText}
+                                onChange={(e) => setImagePromptText(e.target.value)}
+                                rows={8}
+                                className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs leading-relaxed"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  onClick={handleCopyImagePrompt}
+                                  className="flex-1 min-w-[120px] py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                                >
+                                  <Copy className="w-3.5 h-3.5" /> Salin Prompt
+                                </button>
+                                <a
+                                  href="https://gemini.google.com/app"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex-1 min-w-[120px] py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" /> Buka Gemini
+                                </a>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>

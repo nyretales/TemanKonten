@@ -96,7 +96,7 @@ function friendlyError(error, kind = 'text') {
   const status = error?.status;
   if (error?.quotaExhausted) {
     return kind === 'image'
-      ? 'Kuota gambar AI untuk API Key ini habis atau belum aktif. Pakai tombol Buat Prompt Gambar, tempel di aplikasi Gemini, lalu unggah hasilnya.'
+      ? 'Kuota gambar AI untuk API Key ini habis atau belum aktif. Pakai tombol Buat Prompt Gambar, lampirkan logo dan tempel prompt di aplikasi Gemini, lalu unggah hasilnya.'
       : 'Kuota AI untuk API Key ini habis. Coba lagi nanti atau pakai API Key lain.';
   }
   if (status === 429) return 'Terlalu banyak permintaan. Tunggu satu menit lalu coba lagi.';
@@ -668,66 +668,106 @@ Berikan output dalam format JSON yang valid dengan properti:
   };
 
   // Membuat prompt gambar profesional (teks) untuk ditempel ke aplikasi Gemini.
+  // Adegan foto disesuaikan AI dengan jenis produk; tata letak logo, caption, dan harga
+  // dibuat tetap (logo kanan atas, caption + harga kanan bawah) agar semua konten seragam.
   // Hanya memakai model teks, jadi tetap jalan walau kuota gambar API habis.
   const handleBuildImagePrompt = async () => {
     setIsBuildingImagePrompt(true);
     try {
       const chosenProduct = business.products.find((p) => p.id === selectedProductId);
       const isVertical = selectedPlatform === 'Instagram Story' || selectedPlatform === 'WhatsApp Status';
-      const ratio = isVertical ? '9:16 (vertikal, untuk Story/Status)' : '1:1 (persegi, untuk feed)';
-      const langName = imagePromptLang === 'en' ? 'bahasa Inggris' : 'bahasa Indonesia';
+      const isEn = imagePromptLang === 'en';
       const subject =
         aiImagePrompt.trim() ||
-        (chosenProduct ? `${chosenProduct.name} (${chosenProduct.note})` : `suasana dan produk khas ${business.category}`);
-      const contentContext = [draftResult.title && `Judul konten: ${draftResult.title}`, draftResult.hook && `Hook: ${draftResult.hook}`]
+        (chosenProduct ? `${chosenProduct.name} (${chosenProduct.note})` : `produk khas ${business.category}`);
+      const contentContext = [
+        draftResult.title && `Judul konten: ${draftResult.title}`,
+        draftResult.hook && `Hook: ${draftResult.hook}`
+      ]
         .filter(Boolean)
         .join('\n');
 
       const systemInstruction =
-        'Kamu adalah art director dan fotografer produk untuk UMKM Indonesia. Kamu menulis prompt pembuatan gambar yang detail, spesifik, dan siap pakai untuk aplikasi Gemini (model gambar).';
+        'Kamu adalah art director dan fotografer produk untuk UMKM kuliner Indonesia. Kamu menulis deskripsi adegan foto yang detail dan spesifik untuk model gambar Gemini.';
 
-      const userQuery = `Tulis SATU prompt pembuatan gambar profesional dalam ${langName}.
+      const userQuery = `Susun bagian adegan foto dan dua baris caption untuk satu gambar promosi.
 
 Data usaha:
 - Nama usaha: ${business.name}
 - Kategori: ${business.category}
 - Gaya komunikasi: ${selectedTone}
 - Target pelanggan: ${business.targetAudience}
-- Warna merek: ${business.brandColor}
 
-Subjek utama gambar: ${subject}
-Platform: ${selectedPlatform}, rasio ${ratio}
+Subjek utama: ${subject}
 ${contentContext}
 ${extraContext ? `Catatan pemilik usaha: ${extraContext}` : ''}
 
-Isi prompt harus mencakup, dalam satu rangkaian paragraf yang mengalir:
-1. Subjek dan detail visualnya (bahan, tekstur, uap, tetesan, penataan).
-2. Latar dan properti pendukung yang sesuai dengan usaha lokal Indonesia.
-3. Komposisi, sudut kamera, dan kedalaman bidang (depth of field).
-4. Pencahayaan dan suasana yang sesuai gaya komunikasi.
-5. Palet warna yang selaras dengan warna merek.
-6. Gaya: foto komersial realistis berkualitas tinggi.
-7. Sisakan ruang kosong yang rapi di gambar untuk menempel teks harga nanti.
-8. Penutup larangan: tanpa teks, huruf, logo, atau watermark di dalam gambar, tanpa tangan atau jari yang janggal.
+GAYA FOTO ACUAN (wajib dipertahankan untuk semua produk):
+Fotografi produk editorial yang moody dan low-key. Latar gelap (sofa/dinding kafe cokelat espresso hampir hitam), produk berada di sudut meja kayu pucat berserat halus di bagian kiri-bawah gambar, satu sumber cahaya jendela yang lembut dari samping dengan bayangan diagonal halus, kedalaman bidang dangkal, nuansa kafe premium dan hangat. Sisi kanan dan area kanan-bawah gambar dibiarkan gelap dan lapang untuk teks.
 
-Aturan: jangan mengarang produk, harga, atau fakta di luar data. Balas HANYA dengan teks prompt, tanpa pembuka, tanpa penjelasan, tanpa tanda kutip.`;
+Tugasmu:
+1. "scene": satu paragraf deskripsi adegan dalam ${isEn ? 'bahasa Inggris' : 'bahasa Indonesia'}. Pertahankan gaya foto acuan di atas, tetapi sesuaikan wadah/piring/gelas, alas, garnish alami, tekstur, uap/embun, dan penataan dengan jenis produk di atas (minuman, makanan berat, camilan, dsb.). Sebut sudut kamera dan pencahayaan. JANGAN menyebut teks, logo, atau tulisan apa pun di dalam deskripsi adegan.
+2. "captionLine1" dan "captionLine2": dua baris caption pendek dalam bahasa Indonesia untuk ditempel di gambar, masing-masing maksimal 36 karakter, sesuai gaya komunikasi. Jangan memuat harga, diskon, atau klaim yang tidak ada di data.
+
+Balas dalam JSON valid.`;
 
       const payload = {
         contents: [{ role: 'user', parts: [{ text: userQuery }] }],
-        systemInstruction: { parts: [{ text: systemInstruction }] }
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              scene: { type: 'STRING' },
+              captionLine1: { type: 'STRING' },
+              captionLine2: { type: 'STRING' }
+            },
+            required: ['scene', 'captionLine1', 'captionLine2']
+          }
+        }
       };
 
       const result = await callGeminiApi('gemini-3.8-flash', payload);
       const parts = result?.candidates?.[0]?.content?.parts || [];
-      const text = parts
+      const rawText = parts
         .filter((part) => part.text && !part.thought)
         .map((part) => part.text)
-        .join('\n')
+        .join('')
         .trim();
-      if (!text) throw new Error('Respons AI kosong. Silakan periksa pengaturan API Key Anda.');
+      if (!rawText) throw new Error('Respons AI kosong. Silakan periksa pengaturan API Key Anda.');
 
-      setImagePromptText(text);
-      showToast('Prompt gambar siap! Salin lalu tempel di aplikasi Gemini.');
+      const parsed = JSON.parse(rawText);
+      const line1 = (parsed.captionLine1 || '').trim();
+      const line2 = (parsed.captionLine2 || '').trim();
+      const line3 = chosenProduct ? `${chosenProduct.name} - ${chosenProduct.price}` : '';
+
+      const ratio = isVertical ? '9:16 vertical (1080x1920)' : '4:5 portrait (1080x1350)';
+      const ratioId = isVertical ? '9:16 vertikal (1080x1920)' : '4:5 potret (1080x1350)';
+      const textLines = [
+        line1 && `  - ${isEn ? 'Line 1 (regular)' : 'Baris 1 (biasa)'}: "${line1}"`,
+        line2 && `  - ${isEn ? 'Line 2 (regular)' : 'Baris 2 (biasa)'}: "${line2}"`,
+        line3 && `  - ${isEn ? 'Line 3 (bold italic)' : 'Baris 3 (tebal miring)'}: "${line3}"`
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const layoutBlock = isEn
+        ? `LAYOUT AND TEXT (follow exactly):
+- Canvas: ${ratio}. Keep the whole right side and the bottom-right area clean and dark so the text stays legible.
+- Logo: use the attached ${business.name} logo as a reference image. Place it in the top-right corner, kept small and subtle like a discreet brand mark: about 14% of the image width (roughly 150 px wide on a 1080 px wide canvas), never more than 15%, with a margin of about 7% from the top and right edges. It must stay clearly smaller than the product. Recolor it pure white. Keep the letterforms exactly as in the attachment; do not redraw, restyle, or translate it.
+- Text block in the bottom-right corner, right-aligned, white, clean modern sans-serif, with a margin of about 7% from the right and bottom edges:
+${textLines}
+- Render the quoted text exactly as written, letter by letter. No other text, no extra logos, no watermark anywhere in the image.`
+        : `TATA LETAK DAN TEKS (ikuti persis):
+- Kanvas: ${ratioId}. Biarkan seluruh sisi kanan dan area kanan-bawah tetap gelap dan lapang agar teks terbaca jelas.
+- Logo: pakai logo ${business.name} yang saya lampirkan sebagai gambar referensi. Letakkan di pojok kanan atas dengan ukuran kecil dan halus seperti tanda merek yang tidak mencolok: lebar sekitar 14% dari lebar gambar (kira-kira 150 px pada kanvas selebar 1080 px), tidak boleh lebih dari 15%, dengan jarak sekitar 7% dari tepi atas dan kanan. Ukurannya harus jelas lebih kecil dari produk. Warnai putih bersih. Bentuk huruf harus sama persis dengan lampiran; jangan digambar ulang, diubah gayanya, atau diterjemahkan.
+- Blok teks di pojok kanan bawah, rata kanan, warna putih, font sans-serif modern yang bersih, dengan jarak sekitar 7% dari tepi kanan dan bawah:
+${textLines}
+- Tulis teks dalam tanda kutip persis seperti aslinya, huruf demi huruf. Tidak ada teks lain, logo tambahan, atau watermark di mana pun dalam gambar.`;
+
+      setImagePromptText(`${(parsed.scene || '').trim()}\n\n${layoutBlock}`);
+      showToast('Prompt gambar siap! Lampirkan logo di Gemini, lalu tempel prompt ini.');
     } catch (error) {
       console.error(error);
       showToast(`Gagal membuat prompt gambar: ${friendlyError(error)}`, 'error');
@@ -1766,8 +1806,9 @@ Berikan hasil revisi dalam JSON dengan properti: hook, caption, cta, hashtags.`;
                             Buat gambar di aplikasi Gemini
                           </p>
                           <p className="text-[11px] text-stone-500 leading-relaxed">
-                            AI menyusun prompt gambar profesional dari data usaha dan konten Anda. Salin, tempel di Gemini, lalu
-                            unggah hasilnya lewat tombol Unggah Foto HP.
+                            Adegan foto disesuaikan dengan produk. Tata letaknya tetap: logo di kanan atas, caption dan harga di
+                            kanan bawah. Lampirkan file logo usaha Anda di Gemini bersama prompt ini, lalu unggah hasilnya lewat
+                            tombol Unggah Foto HP.
                           </p>
 
                           <div className="flex items-center gap-1.5">
@@ -1809,7 +1850,7 @@ Berikan hasil revisi dalam JSON dengan properti: hook, caption, cta, hashtags.`;
                               <textarea
                                 value={imagePromptText}
                                 onChange={(e) => setImagePromptText(e.target.value)}
-                                rows={8}
+                                rows={14}
                                 className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs leading-relaxed"
                               />
                               <div className="flex flex-wrap gap-2">
